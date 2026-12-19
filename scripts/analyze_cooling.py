@@ -107,7 +107,9 @@ def _find_first_col(header: List[str], patterns: Tuple[str, ...]) -> int:
 
 def load_hwinfo_csv(path: Path) -> pd.DataFrame:
     """Resiliently load an HWiNFO CSV containing mixed UTF-8/CP949 bytes."""
-    raw_text = path.read_bytes().decode("utf-8-sig", errors="replace")
+    # Decode categorical cells separately. Broken exports can merge adjacent
+    # flags into one value even when the total column count still matches.
+    raw_text = path.read_bytes().decode("utf-8-sig", errors="surrogateescape")
     reader = csv.reader(io.StringIO(raw_text))
     rows = list(reader)
     if len(rows) < 2:
@@ -123,6 +125,8 @@ def load_hwinfo_csv(path: Path) -> pd.DataFrame:
     col_temp_pkg = _find_first_col(header, ("CPU 전체", "CPU Package"))
     col_power = _find_first_col(header, ("CPU 패키지 전력 소비", "CPU Package Power"))
 
+    col_thermal = next((i for i, col in enumerate(header)
+                        if "코어 열 조절 (avg)" in col or "Core Thermal Throttling (avg)" in col), None)
     records = []
     for orig_row_no, row in enumerate(rows[1:], start=2):
         if len(row) <= max(col_date, col_time, col_clock, col_eff_clock, col_usage, col_temp_avg, col_temp_pkg, col_power):
@@ -132,6 +136,18 @@ def load_hwinfo_csv(path: Path) -> pd.DataFrame:
         # Skip repeated header rows that HWiNFO sometimes appends at the footer
         if date_val == "Date" or time_val == "Time":
             continue
+        flag = None
+        if col_thermal is not None and col_thermal < len(row):
+            raw = row[col_thermal].strip().encode("utf-8", errors="surrogateescape")
+            for codec in ("utf-8", "cp949"):
+                try:
+                    label = raw.decode(codec).lower()
+                except UnicodeDecodeError:
+                    continue
+                flag = {"아니요": 0, "예": 1, "no": 0, "yes": 1}.get(label)
+                if flag is not None:
+                    break
+        power_ok = col_thermal is None or col_power < col_thermal or flag is not None
         records.append(
             {
                 "row_in_original": orig_row_no,
@@ -143,7 +159,8 @@ def load_hwinfo_csv(path: Path) -> pd.DataFrame:
                 "eff_clock_mhz": pd.to_numeric(row[col_eff_clock], errors="coerce"),
                 "temp_avg_c": pd.to_numeric(row[col_temp_avg], errors="coerce"),
                 "temp_pkg_c": pd.to_numeric(row[col_temp_pkg], errors="coerce"),
-                "pkg_power_w": pd.to_numeric(row[col_power], errors="coerce"),
+                "thermal_flag": flag,
+                "pkg_power_w": pd.to_numeric(row[col_power], errors="coerce") if power_ok else np.nan,
             }
         )
 
@@ -189,12 +206,12 @@ def clean_sensor_window(
     temp_drop_threshold_c: float = 3.0,
     temp_jump_threshold_c: float = 3.0,
 ) -> Tuple[pd.DataFrame, Dict[str, int]]:
-    """Flag and remove sensor anomalies / transient clock-throttling artifacts.
+    """Flag rows outside the chosen comparison conditions.
 
     Rules match the original engineering contest cleaning criteria:
       1. Missing sensor value (`temp_avg_c`, `cpu_usage_pct`, or `core_clock_mhz` is NaN)
       2. `cpu_usage_pct < 95%` (load dropout)
-      3. `core_clock_mhz < 3000 MHz` (frequency dip / throttling)
+      3. `core_clock_mhz < 3000 MHz` (frequency dip)
       4. Sudden temperature drop vs centered rolling median (`temp_avg_c < med - 3.0°C`)
       5. Sudden temperature jump vs centered rolling median (`temp_avg_c > med + 3.0°C`)
     """
@@ -245,6 +262,7 @@ def summarize_run(spec: RunSpec, cleaned_df: pd.DataFrame, reason_counts: Dict[s
     removed_rows = total_rows - valid_rows
     removal_rate = (removed_rows / total_rows * 100.0) if total_rows else 0.0
 
+    power = valid["pkg_power_w"].dropna()
     return {
         "experiment": spec.experiment,
         "condition": spec.condition_label,
@@ -252,6 +270,9 @@ def summarize_run(spec: RunSpec, cleaned_df: pd.DataFrame, reason_counts: Dict[s
         "target_duration_min": spec.target_duration_min,
         "actual_duration_min": round(float(cleaned_df["elapsed_min"].max()), 2),
         "window_rows": total_rows,
+        "thermal_flag_readable": int(cleaned_df["thermal_flag"].notna().sum()),
+        "thermal_flag_yes": (int(cleaned_df["thermal_flag"].sum())
+                             if cleaned_df["thermal_flag"].notna().any() else None),
         "valid_rows": valid_rows,
         "removed_rows": removed_rows,
         "removal_rate_pct": round(removal_rate, 1),
@@ -262,7 +283,7 @@ def summarize_run(spec: RunSpec, cleaned_df: pd.DataFrame, reason_counts: Dict[s
         "clean_max_temp_c": round(float(valid["temp_avg_c"].max()), 1),
         "clean_avg_clock_mhz": round(float(valid["core_clock_mhz"].mean()), 1),
         "clean_avg_eff_clock_mhz": round(float(valid["eff_clock_mhz"].mean()), 1),
-        "clean_avg_power_w": round(float(valid["pkg_power_w"].mean()), 2),
+        "clean_avg_power_w": round(float(power.mean()), 2) if power.gt(0).any() else None,
         **reason_counts,
     }
 
@@ -298,7 +319,7 @@ def plot_summary_bars(summary_df: pd.DataFrame, out_path: Path) -> None:
     axes[0].grid(axis="y", linestyle="--", alpha=0.35)
     axes[0].legend(frameon=True, facecolor="white", framealpha=0.92, loc="upper left", ncol=3, fontsize=8.5)
 
-    axes[1].set_title("Anomaly / Throttling Row Removal Rate")
+    axes[1].set_title("Fraction excluded by all filters")
     axes[1].set_ylabel("Removed Rows (%)")
     axes[1].set_xticks(x, exp_labels)
     axes[1].set_ylim(0, 62)
@@ -352,7 +373,7 @@ def plot_timeseries_comparison(
 
 
 def plot_raw_vs_cleaned_diagnostic(df: pd.DataFrame, out_path: Path) -> None:
-    """Show why cleaning matters: raw clock dips distort raw average temperature."""
+    """Compare raw and filtered temperatures alongside clock frequency."""
     valid = df[df["keep"]]
     removed = df[~df["keep"]]
 
@@ -360,8 +381,8 @@ def plot_raw_vs_cleaned_diagnostic(df: pd.DataFrame, out_path: Path) -> None:
 
     ax1.plot(df["elapsed_min"], df["temp_avg_c"], color="#94A3B8", linewidth=1.0, alpha=0.7, label="Raw temperature")
     ax1.plot(valid["elapsed_min"], valid["temp_avg_c"], color="#DC2626", linewidth=1.8, label=f"Cleaned (mean {valid['temp_avg_c'].mean():.2f}°C)")
-    ax1.scatter(removed["elapsed_min"], removed["temp_avg_c"], color="#475569", s=14, alpha=0.45, label=f"Flagged anomalies (n={len(removed)})")
-    ax1.set_title("Diagnostic Case: Closed / No Ice (Exp 3, 30 min) — Clock-Dip Artifacts vs True Thermal Load")
+    ax1.scatter(removed["elapsed_min"], removed["temp_avg_c"], color="#475569", s=14, alpha=0.45, label=f"Excluded samples (n={len(removed)})")
+    ax1.set_title("Diagnostic Case: Closed / No Ice (Exp 3, 30 min) — All samples vs filtered subset")
     ax1.set_ylabel("Core Temp (°C)")
     ax1.grid(True, linestyle="--", alpha=0.35)
     ax1.legend(frameon=True, facecolor="white", framealpha=0.92, loc="lower right")
@@ -380,8 +401,29 @@ def plot_raw_vs_cleaned_diagnostic(df: pd.DataFrame, out_path: Path) -> None:
     plt.close(fig)
 
 
+def filter_stages(frame: pd.DataFrame) -> list[dict]:
+    """Use the same flags as clean_sensor_window, without double-counting exclusions."""
+    step = frame["remove_reason"].str.split(";")
+    stages = []
+    kept = pd.Series(True, index=frame.index)
+    for label, tags in (
+        ("raw", set()),
+        ("complete_load", {"missing_sensor_value", "cpu_usage_lt_95"}),
+        ("clock", {"core_clock_lt_3000MHz"}),
+        ("median", {"temp_sudden_drop", "temp_sudden_jump"}),
+    ):
+        before = int(kept.sum())
+        kept &= ~step.map(lambda values: bool(tags.intersection(values)))
+        values = frame.loc[kept, "temp_avg_c"].dropna()
+        stages.append(dict(stage=label, retained=int(kept.sum()),
+                           newly_excluded=before-int(kept.sum()),
+                           avg_temp_c=round(float(values.mean()), 2) if len(values) else None))
+    return stages
+
+
 def run_pipeline(raw_dir: Path, out_dir: Path) -> pd.DataFrame:
     """Execute full cleaning, aggregation, export, and visualization pipeline."""
+    stage_rows = []
     summary_rows: List[Dict[str, object]] = []
     exp_frames: Dict[Tuple[str, str], pd.DataFrame] = {}
 
@@ -389,11 +431,14 @@ def run_pipeline(raw_dir: Path, out_dir: Path) -> pd.DataFrame:
         df_raw = load_hwinfo_csv(raw_dir / spec.filename)
         windowed = slice_load_window(df_raw, target_duration_min=spec.target_duration_min)
         cleaned, reason_counts = clean_sensor_window(windowed)
+        for stage in filter_stages(cleaned):
+            stage_rows.append(dict(file=spec.filename, **stage))
         exp_frames[(spec.experiment, spec.condition_label)] = cleaned
         summary_rows.append(summarize_run(spec, cleaned, reason_counts))
 
     summary_df = pd.DataFrame(summary_rows)
     out_dir.mkdir(parents=True, exist_ok=True)
+    pd.DataFrame(stage_rows).to_csv(out_dir / "filter_stages.csv", index=False, lineterminator="\n")
     summary_df.to_csv(out_dir / "summary_metrics.csv", index=False, encoding="utf-8-sig")
     (out_dir / "summary_metrics.json").write_text(
         json.dumps(summary_rows, ensure_ascii=False, indent=2),
