@@ -1,0 +1,10 @@
+﻿experiment,condition,file,target_duration_min,actual_duration_min,window_rows,valid_rows,removed_rows,removal_rate_pct,raw_avg_temp_c,clean_avg_temp_c,clean_std_temp_c,clean_min_temp_c,clean_max_temp_c,clean_avg_clock_mhz,clean_avg_eff_clock_mhz,clean_avg_power_w,missing_sensor_value,cpu_usage_lt_95,core_clock_lt_3000MHz,temp_sudden_drop,temp_sudden_jump
+exp1,Open / No Ice,opened_no_ice.CSV,10.0,9.94,299,221,78,26.1,58.34,62.99,1.33,59.0,66.0,3591.7,3478.1,0.0,0,0,75,76,1
+exp1,Closed / No Ice,closed_no_ice.CSV,15.0,14.91,448,265,183,40.8,65.56,71.75,5.21,62.0,81.0,3588.6,3348.7,0.0,0,0,169,154,11
+exp1,Closed / With Ice,closed_with_ice.CSV,15.0,14.9,448,362,86,19.2,56.76,60.13,0.66,57.0,62.0,3591.5,3516.1,0.0,0,0,84,86,0
+exp2_20min,Open / No Ice,opened_no_ice2.CSV,20.0,19.91,598,409,189,31.6,57.62,63.61,3.3,59.0,76.0,3591.2,3409.7,50.0,0,0,185,183,0
+exp2_20min,Closed / No Ice,closed_no_ice2.CSV,20.0,19.9,598,353,245,41.0,66.92,72.8,5.99,60.0,83.0,3588.8,3417.8,0.0,0,0,224,199,19
+exp2_20min,Closed / With Ice,closed_with_ice2.CSV,20.0,19.91,598,429,169,28.3,54.66,59.41,1.38,55.0,62.0,3591.3,3470.5,0.0,0,0,159,165,3
+exp3_30min,Open / No Ice,opened_no_ice3.CSV,30.0,29.94,899,635,264,29.4,56.36,61.69,0.88,58.0,63.0,3591.3,3418.0,52.47,0,0,257,253,4
+exp3_30min,Closed / No Ice,closed_no_ice3.CSV,30.0,29.94,899,478,421,46.8,69.74,74.56,7.74,58.0,87.0,3589.6,3373.9,50.65,0,0,356,296,63
+exp3_30min,Closed / With Ice,closed_with_ice3.CSV,30.0,29.91,898,752,146,16.3,48.95,51.86,1.11,48.0,54.0,3591.4,3515.7,57.08,0,0,142,145,0
